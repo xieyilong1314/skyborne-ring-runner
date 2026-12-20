@@ -411,6 +411,302 @@ function frame(now){
 }
 requestAnimationFrame(frame);
 window.__game=S;
+// ---- enhancement pack: audio, particles, best score, rising difficulty ----
+// SKYBORNE — Ring Runner enhancement module.
+// Inserted at the end of the game's main <script>, so it shares scope
+// with cv, ctx, W, H, S, rings and keys. No external resources.
+(() => {
+'use strict';
+
+// ---- module state ----
+let audioCtx = null;
+let masterGain = null;
+let engineOsc = null;
+let engineGain = null;
+let engineFilter = null;
+let muted = false;
+let prevHit = S.ringsHit || 0;
+let prevMiss = S.ringsMissed || 0;
+let prevOver = !!S.over;
+let prevTickSecond = -1;
+let lastWarnAt = 0;
+let bestSaved = false;
+let isNewBest = false;
+const particles = [];
+const BEST_KEY = 'skyborne-best-score';
+let bestScore = 0;
+try {
+  bestScore = parseInt(localStorage.getItem(BEST_KEY) || '0', 10) || 0;
+} catch (e) { bestScore = 0; }
+
+// ---- audio setup (created on first user gesture) ----
+function ensureAudio() {
+  if (audioCtx) {
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    return;
+  }
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  audioCtx = new AC();
+  masterGain = audioCtx.createGain();
+  masterGain.gain.value = muted ? 0 : 0.9;
+  masterGain.connect(audioCtx.destination);
+  engineOsc = audioCtx.createOscillator();
+  engineOsc.type = 'sawtooth';
+  engineFilter = audioCtx.createBiquadFilter();
+  engineFilter.type = 'lowpass';
+  engineFilter.frequency.value = 420;
+  engineFilter.Q.value = 2.2;
+  engineGain = audioCtx.createGain();
+  engineGain.gain.value = 0;
+  engineOsc.connect(engineFilter);
+  engineFilter.connect(engineGain);
+  engineGain.connect(masterGain);
+  engineOsc.frequency.value = 62;
+  engineOsc.start();
+}
+
+function tone(freq, dur, type, vol, delay, glideTo) {
+  if (!audioCtx || muted) return;
+  const t0 = audioCtx.currentTime + (delay || 0);
+  const osc = audioCtx.createOscillator();
+  const g = audioCtx.createGain();
+  osc.type = type || 'sine';
+  osc.frequency.setValueAtTime(freq, t0);
+  if (glideTo) {
+    osc.frequency.exponentialRampToValueAtTime(Math.max(30, glideTo), t0 + dur);
+  }
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.exponentialRampToValueAtTime(vol || 0.16, t0 + 0.012);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  osc.connect(g);
+  g.connect(masterGain);
+  osc.start(t0);
+  osc.stop(t0 + dur + 0.03);
+}
+
+// ---- sound effects ----
+function playRing(combo) {
+  const base = 660 * Math.pow(2, Math.min(combo, 12) / 12);
+  tone(base, 0.16, 'sine', 0.20, 0);
+  tone(base * 1.5, 0.22, 'sine', 0.16, 0.07);
+}
+function playMilestone(combo) {
+  const root = combo >= 10 ? 880 : 740;
+  [1, 1.25, 1.5, 2].forEach((m, i) => tone(root * m, 0.26, 'triangle', 0.15, i * 0.06));
+}
+function playMiss() {
+  tone(196, 0.32, 'triangle', 0.18, 0, 98);
+}
+function playWarn() {
+  tone(880, 0.09, 'square', 0.055, 0);
+  tone(880, 0.09, 'square', 0.055, 0.14);
+}
+function playTick(finalSecond) {
+  tone(finalSecond ? 1320 : 990, 0.07, 'sine', 0.14, 0);
+}
+function playEnd() {
+  const notes = [523.25, 659.25, 783.99, 1046.5];
+  notes.forEach((n, i) => tone(n, 0.34, 'triangle', 0.17, i * 0.13));
+}
+
+function updateEngine(now) {
+  if (!audioCtx || !engineOsc) return;
+  const active = S.started && !S.over;
+  const throttle = Math.max(0, Math.min(1, S.throttle || 0));
+  const speed = Math.max(0, S.speed || 0);
+  const targetFreq = active ? 58 + throttle * 72 + speed * 0.22 : 44;
+  const targetGain = active ? 0.028 + throttle * 0.045 : 0.006;
+  const targetCutoff = active ? 320 + throttle * 900 + speed * 2.2 : 240;
+  const tc = 0.09;
+  engineOsc.frequency.setTargetAtTime(targetFreq, now, tc);
+  engineGain.gain.setTargetAtTime(muted ? 0 : targetGain, now, tc);
+  engineFilter.frequency.setTargetAtTime(targetCutoff, now, tc);
+}
+
+// ---- golden particles on ring hits ----
+function burstParticles() {
+  const cx = W / 2;
+  const cy = H * 0.42;
+  const colors = ['#ffd75e', '#ffb52e', '#fff3b0', '#ffdf8a'];
+  for (let i = 0; i < 42; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const sp = 60 + Math.random() * 260;
+    particles.push({
+      x: cx, y: cy,
+      vx: Math.cos(a) * sp,
+      vy: Math.sin(a) * sp - 70,
+      life: 0,
+      maxLife: 0.55 + Math.random() * 0.65,
+      size: 1.6 + Math.random() * 3.2,
+      color: colors[i % colors.length]
+    });
+  }
+  if (particles.length > 320) particles.splice(0, particles.length - 320);
+}
+
+let lastFrameAt = performance.now();
+function updateAndDrawParticles(dt) {
+  ctx.save();
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.life += dt;
+    if (p.life >= p.maxLife) { particles.splice(i, 1); continue; }
+    p.vy += 340 * dt;
+    p.vx *= Math.pow(0.35, dt);
+    const px = p.x;
+    const py = p.y;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    const alpha = 1 - p.life / p.maxLife;
+    ctx.globalAlpha = alpha * 0.45;
+    ctx.strokeStyle = p.color;
+    ctx.lineWidth = p.size * 0.8;
+    ctx.beginPath();
+    ctx.moveTo(px - p.vx * 0.03, py - p.vy * 0.03);
+    ctx.lineTo(p.x, p.y);
+    ctx.stroke();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size * (0.6 + alpha * 0.6), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+// ---- speed lines while boosting / very fast ----
+function drawSpeedLines() {
+  const boosting = typeof keys !== 'undefined' && (keys.Space || keys.Boost);
+  const speed = S.speed || 0;
+  if (!S.started || S.over || (!boosting && speed <= 175)) return;
+  const strength = Math.min(1, Math.max(0.25, (speed - 150) / 110) + (boosting ? 0.3 : 0));
+  const cx = W / 2;
+  const cy = H / 2;
+  ctx.save();
+  ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+  ctx.lineCap = 'round';
+  const count = Math.floor(14 + strength * 22);
+  for (let i = 0; i < count; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const inner = 90 + Math.random() * Math.max(W, H) * 0.28;
+    const len = 36 + Math.random() * 110 * strength;
+    ctx.globalAlpha = 0.10 + Math.random() * 0.30 * strength;
+    ctx.lineWidth = 1 + Math.random() * 1.8;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * inner, cy + Math.sin(a) * inner);
+    ctx.lineTo(cx + Math.cos(a) * (inner + len), cy + Math.sin(a) * (inner + len));
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// ---- best score + HUD extras ----
+function saveBestIfNeeded() {
+  if (bestSaved) return;
+  bestSaved = true;
+  const score = Math.floor(S.score || 0);
+  if (score > bestScore) {
+    bestScore = score;
+    isNewBest = true;
+    try { localStorage.setItem(BEST_KEY, String(bestScore)); } catch (e) {}
+  }
+}
+
+function drawBest() {
+  ctx.save();
+  if (S.over) {
+    ctx.textAlign = 'center';
+    ctx.fillStyle = isNewBest ? '#ffd75e' : 'rgba(255,255,255,0.92)';
+    ctx.font = '700 22px system-ui, sans-serif';
+    const label = isNewBest ? 'NEW BEST · ' : 'BEST · ';
+    ctx.fillText(label + bestScore, W / 2, H / 2 + 126);
+  } else if (S.started) {
+    ctx.textAlign = 'left';
+    ctx.fillStyle = 'rgba(255,255,255,0.72)';
+    ctx.font = '600 12px system-ui, sans-serif';
+    ctx.fillText('BEST ' + bestScore, 20, 98);
+  }
+  ctx.restore();
+}
+
+function drawSoundHint() {
+  ctx.save();
+  ctx.textAlign = 'right';
+  ctx.fillStyle = 'rgba(255,255,255,0.66)';
+  ctx.font = '600 12px system-ui, sans-serif';
+  ctx.fillText(muted ? 'MUTED · M' : 'SOUND ON · M to mute', W - 18, H - 42);
+  ctx.restore();
+}
+
+// ---- difficulty: rings shrink as you score ----
+function applyDifficulty() {
+  const r = Math.max(66, 95 - (S.ringsHit || 0) * 1.6);
+  for (const ring of rings) {
+    if (ring && !ring.passed && !ring.hit) ring.r = r;
+  }
+}
+
+// ---- watch game state for events ----
+function watchState(nowMs) {
+  if ((S.ringsHit || 0) < prevHit) prevHit = S.ringsHit || 0;
+  if ((S.ringsMissed || 0) < prevMiss) prevMiss = S.ringsMissed || 0;
+  if ((S.ringsHit || 0) > prevHit) {
+    prevHit = S.ringsHit;
+    burstParticles();
+    playRing(S.combo || 0);
+    if (S.combo === 5 || S.combo === 10) playMilestone(S.combo);
+  }
+  if ((S.ringsMissed || 0) > prevMiss) {
+    prevMiss = S.ringsMissed;
+    playMiss();
+  }
+  if (S.started && !S.over && S.alt < 75 && nowMs - lastWarnAt > 680) {
+    lastWarnAt = nowMs;
+    playWarn();
+  }
+  if (S.started && !S.over && S.timeLeft <= 5 && S.timeLeft > 0) {
+    const sec = Math.ceil(S.timeLeft);
+    if (sec !== prevTickSecond) {
+      prevTickSecond = sec;
+      playTick(sec === 1);
+    }
+  } else if (S.timeLeft > 5) {
+    prevTickSecond = -1;
+  }
+  if (S.over && !prevOver) {
+    saveBestIfNeeded();
+    playEnd();
+  }
+  if (!S.over) { bestSaved = false; isNewBest = false; }
+  prevOver = !!S.over;
+}
+
+// ---- overlay loop (runs after the main draw each frame) ----
+function enhanceFrame(nowMs) {
+  const dt = Math.min(0.05, Math.max(0, (nowMs - lastFrameAt) / 1000));
+  lastFrameAt = nowMs;
+  applyDifficulty();
+  watchState(nowMs);
+  if (audioCtx) updateEngine(audioCtx.currentTime);
+  drawSpeedLines();
+  updateAndDrawParticles(dt);
+  drawBest();
+  drawSoundHint();
+  requestAnimationFrame(enhanceFrame);
+}
+requestAnimationFrame(enhanceFrame);
+
+// ---- input listeners (additive only, never overwrite) ----
+window.addEventListener('keydown', (e) => {
+  ensureAudio();
+  if (e.code === 'KeyM' && !e.repeat) {
+    muted = !muted;
+    if (masterGain) masterGain.gain.value = muted ? 0 : 0.9;
+  }
+});
+window.addEventListener('mousedown', ensureAudio);
+})();
 </script>
 </body>
 </html>
