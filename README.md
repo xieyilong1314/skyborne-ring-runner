@@ -49,6 +49,25 @@ dependencies. To package an output folder instead, run
 default, or `$MAKEFUN_OUTPUT_DIR`); it contains `game/`,
 `screenshots/` and a generated `dossier.json`.
 
+## Tips for a high score
+
+- **Protect the combo**: a missed ring breaks your multiplier, so
+  favour a clean, centred line over a greedy detour — steady chains
+  at 5x and 10x are worth far more than one risky grab.
+- **Boost with intent**: tap boost on long, straight approaches to
+  reach the next ring before the clock bites, but ease off before
+  tight turns so you do not overshoot the centre.
+- **Respect low altitude**: dipping low may line up a ring, yet it
+  leaves no room to recover and triggers the warning beep — climb
+  back to a safe height as soon as the ring is threaded.
+- **Adapt as rings shrink**: late in a run the rings get smaller,
+  so slow down, line up earlier, and accept skipping a badly placed
+  ring if chasing it would cost the combo and more time than the
+  +3 seconds it returns.
+- **Spend time to buy time**: when the timer is healthy, fly
+  precisely; when it is nearly gone, boost aggressively — a ring
+  hit at the last second still adds its +3 seconds.
+
 [![make.fun · best-flight-game-20261220-1200](https://make.fun/badge/best-flight-game-20261220-1200.svg)](https://make.fun/bounty/best-flight-game-20261220-1200?utm_source=github&utm_medium=readme&utm_campaign=best-flight-game-20261220-1200)
 [![rank](https://make.fun/badge/best-flight-game-20261220-1200/xieyilong1314/skyborne-ring-runner/rank.svg)](https://make.fun/bounty/best-flight-game-20261220-1200/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-flight-game-20261220-1200)
 [![reward](https://make.fun/badge/best-flight-game-20261220-1200/xieyilong1314/skyborne-ring-runner/reward.svg)](https://make.fun/bounty/best-flight-game-20261220-1200?utm_source=github&utm_medium=readme&utm_campaign=best-flight-game-20261220-1200)

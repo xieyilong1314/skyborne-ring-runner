@@ -524,25 +524,33 @@ function updateEngine(now) {
   engineFilter.frequency.setTargetAtTime(targetCutoff, now, tc);
 }
 
-// ---- golden particles on ring hits ----
-function burstParticles() {
+// ---- golden particles on ring hits (scale with combo) ----
+function burstParticles(combo) {
   const cx = W / 2;
   const cy = H * 0.42;
-  const colors = ['#ffd75e', '#ffb52e', '#fff3b0', '#ffdf8a'];
-  for (let i = 0; i < 42; i++) {
+  const c = Math.max(0, Math.min(combo || 0, 15)); // capped combo boost
+  const hot = c >= 3;
+  // Brighter white/orange mix once the combo heats up.
+  const colors = hot
+    ? ['#ffffff', '#ffd75e', '#ff8c1a', '#fff3b0', '#ffb52e', '#ffffff']
+    : ['#ffd75e', '#ffb52e', '#fff3b0', '#ffdf8a'];
+  const count = Math.min(42 + c * 9, 150); // more particles, hard cap
+  const speedBoost = 1 + Math.min(c, 12) * 0.07;
+  const sizeBoost = 1 + Math.min(c, 10) * 0.06;
+  for (let i = 0; i < count; i++) {
     const a = Math.random() * Math.PI * 2;
-    const sp = 60 + Math.random() * 260;
+    const sp = (60 + Math.random() * 260) * speedBoost;
     particles.push({
       x: cx, y: cy,
       vx: Math.cos(a) * sp,
       vy: Math.sin(a) * sp - 70,
       life: 0,
-      maxLife: 0.55 + Math.random() * 0.65,
-      size: 1.6 + Math.random() * 3.2,
+      maxLife: 0.55 + Math.random() * 0.65 + Math.min(c, 10) * 0.03,
+      size: (1.6 + Math.random() * 3.2) * sizeBoost,
       color: colors[i % colors.length]
     });
   }
-  if (particles.length > 320) particles.splice(0, particles.length - 320);
+  if (particles.length > 480) particles.splice(0, particles.length - 480);
 }
 
 let lastFrameAt = performance.now();
@@ -653,7 +661,7 @@ function watchState(nowMs) {
   if ((S.ringsMissed || 0) < prevMiss) prevMiss = S.ringsMissed || 0;
   if ((S.ringsHit || 0) > prevHit) {
     prevHit = S.ringsHit;
-    burstParticles();
+    burstParticles(S.combo || 0);
     playRing(S.combo || 0);
     if (S.combo === 5 || S.combo === 10) playMilestone(S.combo);
   }
